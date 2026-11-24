@@ -45,21 +45,20 @@ def simulate_trade(
     channel: dict,
     reward_risk: float = 2.5,
 ) -> dict | None:
-    """Enter on the channel-confirming candle and resolve the trade forward."""
+    """Enter at the close of the candle where the channel first forms."""
     confirmation_time = channel.get("confirmation_time")
+    formation_time = channel.get("formation_time")
     touches = channel.get("touches", [])
-    if confirmation_time is None or not touches or reward_risk <= 0:
+    if confirmation_time is None or formation_time is None or not touches or reward_risk <= 0:
         return None
 
-    entry_index = df.index[df["datetime"] == confirmation_time]
-    if len(entry_index) == 0:
+    entry_positions = [index for index, timestamp in enumerate(df["datetime"]) if timestamp == formation_time]
+    if not entry_positions:
         return None
 
-    entry_index = int(entry_index[0])
-    channel_index = df.index[df["datetime"] == confirmation_time]
-    projected_index = int(channel_index[0])
-    upper = float(channel["upper"][projected_index])
-    lower = float(channel["lower"][projected_index])
+    entry_index = entry_positions[0]
+    upper = float(channel["upper"][entry_index])
+    lower = float(channel["lower"][entry_index])
     confirmation_touch = next(
         (touch for touch in touches if touch[0] == confirmation_time),
         None,
@@ -68,14 +67,18 @@ def simulate_trade(
         return None
     side = confirmation_touch[1]
     direction = "short" if side == "resistance" else "long"
-    entry = float(df.loc[entry_index, "close"])
+    entry_time = df.iloc[entry_index]["datetime"]
+    entry = float(df.iloc[entry_index]["close"])
     target = lower if direction == "short" else upper
+    if (direction == "long" and target <= entry) or (direction == "short" and target >= entry):
+        return None
     risk = abs(target - entry) / reward_risk
     stop = entry + risk if direction == "short" else entry - risk
 
-    for index in range(entry_index, len(df)):
+    # The entry candle's earlier price movements cannot resolve a close-price entry.
+    for index in range(entry_index + 1, len(df)):
         candle = df.iloc[index]
-        hit_target = candle["low"] <= target if direction == "long" else candle["high"] >= target
+        hit_target = candle["high"] >= target if direction == "long" else candle["low"] <= target
         hit_stop = candle["low"] <= stop if direction == "long" else candle["high"] >= stop
         if hit_target and hit_stop:
             result = "loss"
@@ -91,8 +94,11 @@ def simulate_trade(
             exit_reason = "stop"
         else:
             continue
+        profit = exit_price - entry if direction == "long" else entry - exit_price
+        risk = abs(entry - stop)
         return {
-            "entry_time": confirmation_time,
+            "entry_time": entry_time,
+            "channel_confirmation_time": confirmation_time,
             "entry": entry,
             "direction": direction,
             "target": target,
@@ -101,18 +107,29 @@ def simulate_trade(
             "exit": exit_price,
             "result": result,
             "exit_reason": exit_reason,
+            "profit": profit,
+            "r_multiple": profit / risk if risk else 0.0,
         }
 
+    final_candle = df.iloc[-1]
+    exit_price = float(final_candle["close"])
+    profit = exit_price - entry if direction == "long" else entry - exit_price
+    risk = abs(entry - stop)
+    result = "win" if profit > 0 else "loss" if profit < 0 else "breakeven"
+
     return {
-        "entry_time": confirmation_time,
+        "entry_time": entry_time,
+        "channel_confirmation_time": confirmation_time,
         "entry": entry,
         "direction": direction,
         "target": target,
         "stop": stop,
-        "exit_time": None,
-        "exit": None,
-        "result": "open",
-        "exit_reason": "week_ended",
+        "exit_time": final_candle["datetime"],
+        "exit": exit_price,
+        "result": result,
+        "exit_reason": "week_end_close",
+        "profit": profit,
+        "r_multiple": profit / risk if risk else 0.0,
     }
 
 
@@ -159,20 +176,7 @@ def plot_candles(df: pd.DataFrame, symbol: str, timeframe: str, start_date: date
         channel_label = "sideway channel" if structure == "sideway_channel" else f"{structure} (M5 body)"
         ax.plot(channel_x, channel["upper"], color="white", linewidth=1.2, label=channel_label)
         ax.plot(channel_x, channel["lower"], color="white", linewidth=1.2)
-        if "touches" in channel and len(channel["touches"]) >= 4:
-            entry_candles = df[df["datetime"] > channel["confirmation_time"]]
-            if not entry_candles.empty:
-                entry_candle = entry_candles.iloc[0]
-                ax.scatter(
-                    entry_candle["datetime"],
-                    entry_candle["close"],
-                    color="yellow",
-                    s=60,
-                    zorder=5,
-                    label="First candle after channel confirmation",
-                )
-                print(f"Channel confirmed: {channel['confirmation_time']}")
-                print(f"First eligible entry candle: {entry_candle['datetime']}")
+        print(f"Retrospective confirming touch: {channel['confirmation_time']}")
 
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m-%d %H:%M"))
     fig.autofmt_xdate()

@@ -8,7 +8,7 @@ def get_channel(
     reaction_candles: int = 10,
     min_touches: int = 3,
 ):
-    """Find a Mon-Wed M5 body channel, then fall back to horizontal support and resistance."""
+    """Find a channel using only the supplied candles."""
     if df.empty:
         return _no_channel()
 
@@ -16,16 +16,31 @@ def get_channel(
     if analysis_df.empty:
         return _no_channel()
 
-    # Establish the weekly setup before Thursday/Friday trading begins.
-    setup_df = analysis_df[analysis_df["datetime"].dt.dayofweek <= 2].reset_index(drop=True)
-    if setup_df.empty:
-        return _no_channel()
-
-    slope_channel = _find_slope_channel(setup_df, analysis_df)
+    slope_channel = _find_slope_channel(analysis_df, analysis_df)
     if slope_channel is not None:
         return slope_channel
 
-    return _find_sideways_channel(setup_df, analysis_df, zone_threshold, reaction_candles, min_touches)
+    return _find_sideways_channel(analysis_df, analysis_df, zone_threshold, reaction_candles, min_touches)
+
+
+def find_first_channel(df: pd.DataFrame) -> dict:
+    """Find the first channel available at a candle close, without later prices."""
+    if not df["datetime"].is_monotonic_increasing or df["datetime"].duplicated().any():
+        raise ValueError("Candles must have unique timestamps in chronological order.")
+    for end in range(1, len(df) + 1):
+        channel = get_channel(df.iloc[:end])
+        if channel.get("structure") == "no_channel" or channel.get("confirmation_time") is None:
+            continue
+
+        channel["formation_time"] = df.iloc[end - 1]["datetime"]
+        remaining = len(df) - end
+        slope = channel.get("slope", 0.0)
+        steps = np.arange(1, remaining + 1)
+        channel["upper"] = np.concatenate((channel["upper"], channel["upper"][-1] + slope * steps))
+        channel["lower"] = np.concatenate((channel["lower"], channel["lower"][-1] + slope * steps))
+        channel["x"] = df["datetime"]
+        return channel
+    return _no_channel()
 
 
 def _find_slope_channel(setup_df: pd.DataFrame, draw_df: pd.DataFrame):
@@ -106,13 +121,15 @@ def _find_slope_channel(setup_df: pd.DataFrame, draw_df: pd.DataFrame):
 
 
 def _pivot_indices(prices: pd.Series, find_high: bool, window: int = 2) -> list[int]:
-    pivots = []
-    for index in range(window, len(prices) - window):
-        nearby = prices.iloc[index - window:index + window + 1]
-        price = prices.iloc[index]
-        if (find_high and price == nearby.max()) or (not find_high and price == nearby.min()):
-            pivots.append(index)
-    return pivots
+    if len(prices) <= window * 2:
+        return []
+    nearby = prices.rolling(window * 2 + 1, center=True, min_periods=1)
+    extrema = nearby.max() if find_high else nearby.min()
+    matches = prices.eq(extrema).to_numpy(copy=True)
+    matches[:window] = False
+    if window:
+        matches[-window:] = False
+    return np.flatnonzero(matches).tolist()
 
 
 def _line_touches(
@@ -150,12 +167,13 @@ def _find_sideways_channel(
 ):
     """Find hourly support/resistance zones that produce a move away and a later retest."""
 
-    prices = setup_df["close"].astype(float).reset_index(drop=True)
-    highs = setup_df[["open", "close"]].max(axis=1).astype(float).reset_index(drop=True)
-    lows = setup_df[["open", "close"]].min(axis=1).astype(float).reset_index(drop=True)
+    prices = setup_df["close"].astype(float).to_numpy()
+    highs = setup_df[["open", "close"]].max(axis=1).astype(float).to_numpy()
+    lows = setup_df[["open", "close"]].min(axis=1).astype(float).to_numpy()
+    times = setup_df["datetime"]
     zone_step = zone_threshold * 2
-    first_level = int(lows.min() // zone_step) * zone_step
-    last_level = int(highs.max() // zone_step + 1) * zone_step
+    first_level = int(np.nanmin(lows) // zone_step) * zone_step
+    last_level = int(np.nanmax(highs) // zone_step + 1) * zone_step
     zones = {
         center: {
             "center": center,
@@ -171,31 +189,33 @@ def _find_sideways_channel(
 
     for zone in zones.values():
         in_zone = (lows <= zone["center"] + zone_threshold) & (highs >= zone["center"] - zone_threshold)
-        entries = in_zone & ~in_zone.shift(1, fill_value=False)
+        entries = in_zone & ~np.r_[False, in_zone[:-1]]
 
-        for index in prices.index[entries]:
-            future = prices.iloc[index + 1:index + 1 + reaction_candles]
+        for index in np.flatnonzero(entries):
+            future = prices[index + 1:index + 1 + reaction_candles]
+            if len(future) < reaction_candles:
+                continue
             moved_up = (future >= zone["center"] + zone_threshold).any()
             moved_down = (future <= zone["center"] - zone_threshold).any()
 
             if moved_up and not moved_down:
                 zone["support_touches"] += 1
-                zone["support_events"].append((setup_df.loc[index, "datetime"], "support", zone["center"]))
-                departure_index = index + 1 + int((future >= zone["center"] + zone_threshold).to_numpy().argmax())
-                later = prices.iloc[departure_index + 1:]
+                zone["support_events"].append((times.iloc[index], "support", zone["center"]))
+                departure_index = index + 1 + int((future >= zone["center"] + zone_threshold).argmax())
+                later = prices[departure_index + 1:]
                 if ((later >= zone["center"] - zone_threshold) & (later <= zone["center"] + zone_threshold)).any():
                     zone["support_retests"] += 1
             elif moved_down and not moved_up:
                 zone["resistance_touches"] += 1
-                zone["resistance_events"].append((setup_df.loc[index, "datetime"], "resistance", zone["center"]))
-                departure_index = index + 1 + int((future <= zone["center"] - zone_threshold).to_numpy().argmax())
-                later = prices.iloc[departure_index + 1:]
+                zone["resistance_events"].append((times.iloc[index], "resistance", zone["center"]))
+                departure_index = index + 1 + int((future <= zone["center"] - zone_threshold).argmax())
+                later = prices[departure_index + 1:]
                 if ((later >= zone["center"] - zone_threshold) & (later <= zone["center"] + zone_threshold)).any():
                     zone["resistance_retests"] += 1
 
-    price_range = prices.max() - prices.min()
-    support_limit = prices.min() + price_range * 0.25
-    resistance_limit = prices.max() - price_range * 0.25
+    price_range = np.nanmax(prices) - np.nanmin(prices)
+    support_limit = np.nanmin(prices) + price_range * 0.25
+    resistance_limit = np.nanmax(prices) - price_range * 0.25
     support_zones = [
         zone
         for zone in zones.values()

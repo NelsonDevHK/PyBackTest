@@ -1,275 +1,153 @@
-# Price Action Channel Analysis
+# PyBackTest: Current Program Guide
 
-The active workflow is centered on a single shared channel detector:
+## What the program does today
 
-- `price_action_historical.py`: reads historical candles directly from MT5 without saving CSV files and plots the detected support/resistance channel.
-- `price_action_logic.py`: contains the reusable channel logic, including `get_channel()` and `OneHour_df()`.
-- `all_pattern.py`: older compatibility/testing script; it is not the primary historical workflow anymore.
+PyBackTest is a research backtester for a weekly price-action channel idea on gold or another MT5 symbol. It gets historical candles from MetaTrader 5 (MT5), checks each week for a channel setup, simulates at most one trade for that week, and prints trade-performance statistics.
 
-## Local CSV Review
+The backtest does **not** place live orders. It is for testing the current rules against historical prices. The default instrument is `GOLD`, the default candle interval is M5, the start date is 2025-01-06, and the end date defaults to today.
 
-Use this when the data already exists in `5MinutesData`:
+The command prints the date range of each week as it starts processing it. The summary and optional PDFs are produced after all weeks have been processed.
+
+## Graph choice
+
+Trade graphs are optional. **No graph files are created by default.** Choose either:
+
+- `--plot-trades`: create separate PDFs for wins, losses, breakevens, and week-end exits.
+- `--no-plots`: explicitly run without trade graphs.
+
+The PDFs use H1 candles for easier viewing, even when the backtest uses M5 candles. Each trade chart shows the channel setup through formation and the trade through exit. The exit candle is highlighted, and each chart marks entry, exit, channel, target, stop, and price-unit profit or loss. The winning PDF is based on realized P/L, so a profitable week-end close remains a win there and also appears in the separate week-end PDF. The target-hit count is reported separately so target exits can be distinguished from profitable time exits.
+
+## Getting ready
+
+Run the commands below from the `functions` directory. The project needs its Python dependencies and an MT5 terminal/account configured for the project. MT5 credentials are loaded from the project-root `.env` file; keep that file private and do not commit credentials.
+
+If the project virtual environment is set up at the project root, use its interpreter like this in PowerShell:
 
 ```powershell
-python price_action_local.py --symbol GOLD --timeframe m5 --start-date 2026-08-10 --end-date 2026-08-14
+..\.venv\Scripts\python.exe historical_test.py --help
 ```
 
-If the virtual environment is not activated, use:
+You can use `python` instead if it points to an environment with the packages listed in `requirements.txt` and the MT5 package installed.
+
+## Commands
+
+### Run the backtest without graphs
+
+This is the default behavior. The final flag is optional, but makes the choice explicit:
 
 ```powershell
-..\.venv\Scripts\python.exe price_action_local.py --symbol GOLD --timeframe m5 --start-date 2026-08-10 --end-date 2026-08-14
+python historical_test.py --symbol GOLD --timeframe m5 --start-date 2025-01-06 --end-date 2026-11-05 --no-plots
 ```
 
-## Direct MT5 Historical Review
+For default symbol, interval, and dates, simply run:
 
-Use this when you want MT5 to provide the historical candles directly:
+```powershell
+python historical_test.py
+```
+
+### Run the backtest and create separate win/loss graphs
+
+```powershell
+python historical_test.py --symbol GOLD --timeframe m5 --start-date 2025-01-06 --end-date 2026-11-05 --plot-trades
+```
+
+By default, this writes separate files:
+
+- `reports/winning_trades.pdf`
+- `reports/losing_trades.pdf`
+- `reports/breakeven_trades.pdf` (only when a trade closes at exactly its entry price)
+- `reports/week_end_trades.pdf` (all trades closed at the weekly cutoff; this is separate from target-hit winners)
+
+To choose different paths:
+
+```powershell
+python historical_test.py --plot-trades --wins-output reports/wins.pdf --losses-output reports/losses.pdf --breakeven-output reports/breakeven.pdf --week-end-output reports/week_end.pdf
+```
+
+`--plot-wins` is kept as a compatibility alias for `--plot-trades`; it creates the same outcome and week-end PDFs. The older `--plot-output reports/results.pdf` option is also accepted and produces separate suffixed PDFs, including `reports/results_week_end.pdf`.
+
+### Inspect one historical candle chart
+
+`price_action_historical.py` is a separate chart-inspection tool. It always opens one price chart; the `--no-plots` option above applies to the batch backtest, not this inspection script.
 
 ```powershell
 python price_action_historical.py --symbol GOLD --timeframe h1 --start-date 2026-08-03 --end-date 2026-08-07
 ```
 
-This script:
+### Download daily candle CSV files
 
-1. Connects to the configured MT5 account.
-2. Requests the exact date range from MT5.
-3. Plots the returned candles.
-4. Runs the channel analysis.
-5. Does not save the returned data as CSV.
-
-The date range is controlled entirely by the command. It is not fixed to one week. The end date is included.
-
-## Main Historical Workflow
-
-Use the direct MT5 chart script for the active workflow:
+`fetch_mt5.py` is an optional downloader. It saves one CSV per day under the project `5MinutesData` directory:
 
 ```powershell
-python price_action_historical.py --symbol GOLD --timeframe m5 --start-date 2026-08-10 --end-date 2026-08-14
+python fetch_mt5.py --symbol GOLD --timeframe m5 --start-date 2026-08-03 --end-date 2026-08-07
 ```
 
-This script:
+The weekly backtest currently requests its candles directly from MT5. It does not read those saved CSV files.
 
-1. Connects to the configured MT5 account.
-2. Loads the requested date range directly from MT5.
-3. Draws the candlestick chart.
-4. Runs the current channel detector via `get_channel()`.
-5. Draws the detected support/resistance lines in red.
-6. Does not save the returned data as CSV.
+### Run the channel causality tests
 
-The date range is controlled entirely by the command. It is not fixed to one week, and the end date is included.
+From the `functions` directory, using the project virtual environment:
 
-> The older four-touch all-pattern scanner is kept mainly as a deferred/legacy experiment. The primary and working path is the historical channel workflow.
-
-## Expected CSV Columns
-
-Required columns:
-
-```text
-datetime, open, high, low, close
+```powershell
+..\.venv\Scripts\python.exe -m unittest discover -s ..\tests -p "test_channel_causality.py" -v
 ```
 
-Optional MT5 columns:
+The tests check that later prices do not change horizontal or sloping channel entries, the entry candle cannot trigger an earlier exit, invalid targets are skipped, and incomplete cutoff candles are excluded. They use synthetic data and do not connect to MT5.
 
-```text
-tick_volume, spread, real_volume
-```
+### Timeframes
 
-## Shared Function Flow
+The weekly backtest accepts MT5 intervals `m1`, `m5`, `m15`, `m30`, `h1`, `h4`, and `d1`. Weekly and monthly candles are excluded because they can span the weekly cutoff. Only candles closed by the end of the requested window and the current time are used. Use the exact symbol name shown by your MT5 broker; `GOLD` is only the default.
 
-```text
-parse_args()
-	-> load_data() or load_mt5_data()
-	-> plot_candles()
-		-> get_channel()
-			-> OneHour_df()
-```
+## What each source file does
 
-## Local `load_data()`
+| File | Responsibility |
+| --- | --- |
+| `historical_test.py` | Main weekly backtest. Splits the date range into Monday–Friday windows, gets candles from MT5, calls the channel detector and trade simulator, counts outcomes, calculates statistics, and optionally writes the win/loss PDFs. |
+| `price_action_logic.py` | Detects a possible sloping channel or horizontal support/resistance channel from the candle data. `get_channel()` is the main entry point. |
+| `price_action_historical.py` | Loads candles directly from MT5, simulates one trade from a confirmed channel with `simulate_trade()`, and offers the separate one-chart inspection command with `plot_candles()`. |
+| `fetch_mt5.py` | Defines supported MT5 timeframes, connects to MT5, normalizes symbol names, and optionally downloads daily CSV files. |
+| `path_utils.py` | Locates the project folder, loads the project-root `.env` file, and identifies the `5MinutesData` folder. |
+| `requirements.txt` | Lists the Python packages used by the project. |
 
-```python
-load_data(symbol, timeframe, start_date, end_date)
-```
+`OneHour_df()` in `price_action_logic.py` is an auxiliary resampling helper. The active weekly backtest calls the channel detector on successive candle prefixes in the selected timeframe; the trade PDFs are separately aggregated to H1 for display. The separate chart-inspection tool shows a retrospective channel for its complete requested range, not a historical entry.
 
-Loads matching daily CSV files from `5MinutesData`, keeps files inside the requested date range, converts `datetime`, combines the files, and sorts them chronologically.
+## Strategy logic walkthrough
 
-Example:
+This is the current experimental rule set, described in trading terms rather than implementation details:
 
-```python
-df = load_data("GOLD", "m5", "2026-08-10", "2026-08-14")
-```
+1. **Review one trading week at a time.** The backtest requests each Monday-to-Friday period in the chosen date range. Weeks with no usable MT5 candles or no confirmed channel are counted as skipped.
+2. **Look for a channel one candle at a time.** On each closed candle, the detector examines only candles available so far that week. It prefers a sloping channel when one qualifies; otherwise it tries a horizontal range. The first valid channel may form on any weekday.
+3. **Choose a direction.** The historical touch completing two accepted touches on each boundary determines the direction: resistance leads to a short and support leads to a long. This touch can precede the candle where the channel is first knowable because pivots and reactions need later confirmation.
+4. **Enter when the channel forms.** The trade enters at the close of the first candle where the complete channel is detectable. No later candle changes the selected channel. Timestamps identify candle opens, although entry uses the candle close.
+5. **Set a target across the channel and a stop behind the entry.** A long targets the upper channel boundary and a short targets the lower boundary at entry. The stop distance is based on the entry-to-target distance using the current fixed 2.5 reward/risk setting. If the target is not beyond the entry in the trade direction, the week is skipped.
+6. **Walk forward through the rest of the week.** After entry, the trade remains active until target or stop is reached, or until the last available weekly candle. A target hit is counted as a target hit; a stop hit is a loss. The overall win/loss label follows realized P/L. If one candle reaches both, it conservatively assumes the stop was hit first. If neither is hit by the end of the weekly window, the trade is closed at the last available candle's close (normally Friday's close). Its realized P/L is included in the summary and result-based graph, and it also appears in the separate week-end PDF.
+7. **Summarize closed results.** The command prints weekly counts plus win rate, gross and net results, profit factor, expectancy, average win/loss, average R, and maximum drawdown. It also prints target-hit count and week-end-close count. If graphs were requested, it creates separate charts for target hits, losses, breakevens, and week-end exits.
 
-## `load_mt5_data()`
+## Understanding the report
 
-```python
-load_mt5_data(symbol, timeframe, start_date, end_date)
-```
+- **Weeks checked:** weekly date windows considered.
+- **Channel catches:** weeks where a confirmed channel was found and a trade simulation was started.
+- **Week skips:** weeks with missing data or without a confirmed channel.
+- **Wins / losses:** the summary still reports realized profit signs, including positive or negative time exits. The winning PDF is stricter and contains only actual target hits; inspect the week-end PDF for trades closed by time instead.
+- **Breakeven trades:** trades closed at exactly their entry price, with zero price-unit profit or loss.
+- **Open at week end:** should normally be zero because unresolved trades are closed at the last available candle close. It remains in the report as a guard for cases where a trade cannot be completed.
+- **Closed trades / win rate:** includes wins, losses, and breakevens; breakevens count as closed trades but not as wins for the win-rate numerator.
+- **Gross profit / gross loss / net profit:** totals from closed trade price movements, not cash/account-currency values.
+- **Profit factor:** gross profit divided by the absolute value of gross loss.
+- **Expectancy:** average realized result per closed trade.
+- **Average R:** average closed-trade result measured against the simulated stop distance.
+- **Maximum drawdown:** largest peak-to-trough decline in the cumulative sequence of closed trade results.
 
-Requests historical bars directly from MT5 using `copy_rates_range()`.
+All P/L and drawdown figures are in **price units**. Position sizing, contract value, spread, commissions, and slippage are not modeled, so these numbers are not account-currency returns and should not be treated as live-trading results.
 
-It converts MT5 timestamps into the project `datetime` column, keeps only the requested range, sorts the rows, and returns a DataFrame in memory.
+## Current limitations
 
-No downloaded CSV is created.
-
-## `OneHour_df()`
-
-```python
-OneHour_df(df, title="")
-```
-
-Converts the loaded candles into one-hour OHLC candles:
-
-```python
-df.resample("1h").agg({
-	"open": "first",
-	"high": "max",
-	"low": "min",
-	"close": "last",
-})
-```
-
-The `title` argument is currently retained for compatibility but is not used in the calculation.
-
-The chart can remain M5 while support and resistance are calculated from H1 data.
-
-## `get_channel()`
-
-```python
-get_channel(
-	df,
-	zone_threshold=5.0,
-	reaction_candles=10,
-	min_touches=3,
-)
-```
-
-Uses the loaded M5 candles to establish a channel from Monday through Wednesday. A confirmed ascending or descending channel is projected over the requested chart so it can be used from Thursday onward. If no sloping channel qualifies, it falls back to the existing horizontal support/resistance zone search.
-
-This is the active function name in the current codebase. Older scripts may still mention `get_support_resistance()`, but the main logic now lives in `get_channel()` directly.
-
-### Parameters
-
-- `zone_threshold=5.0`: approximately ±5 price units around a zone center.
-- `reaction_candles=10`: number of later hourly candles checked for a reaction.
-- `min_touches=3`: minimum number of directional reactions required for selection.
-
-Zone centers are spaced by 10 points so neighboring ±5 zones do not overlap.
-
-Example:
-
-```text
-Center: 4320
-Zone:   4315 to 4325
-```
-
-### Touch logic
-
-Only the first hourly candle entering a zone from outside counts as a touch. Candles that remain inside the zone do not create extra touches.
-
-### Sloping channel logic
-
-The detector uses only Monday, Tuesday, and Wednesday M5 candles to find swing highs and swing lows. It uses candle bodies only: resistance is `max(open, close)` and support is `min(open, close)`, so wick spikes do not move the channel lines. A 12-candle (one-hour) swing window and a one-hour minimum gap between touches filter M5 noise. It evaluates:
-
-- Descending channel: two lower swing highs establish a negative upper-line slope.
-- Ascending channel: two higher swing lows establish a positive lower-line slope.
-
-The opposite boundary is drawn parallel to the anchor line and fitted to contain all setup candles. Each boundary needs at least two swing-point touches, for a minimum of four total touches. The fourth chronological touch confirms the channel. The lines are then extended through Thursday and Friday, while no later candles can influence the channel's shape.
-
-### Sideways channel confirmation
-
-The existing horizontal support and resistance zones are also treated as a channel when the selected support and resistance each have at least two directional touches. The channel confirms at the first point where both boundaries have reached two touches; four resistance touches alone cannot confirm a channel. For every confirmed channel type, the yellow dot is drawn on the close of the next M5 candle after confirmation. Confirmed boundaries are drawn white and extended over the rest of the requested chart. A red line means only an unconfirmed support or resistance level was found.
-
-### Reaction logic
-
-For each touch, the next 10 hourly closes are checked:
-
-- Move above the zone: support reaction.
-- Move below the zone: resistance reaction.
-- Both directions: ambiguous touch, ignored.
-
-### Retest logic
-
-After the price leaves the zone, later hourly closes are checked. A return inside the zone counts as a retest.
-
-Retests are ranked more strongly than raw touches because they show that the level was respected, left, and tested again.
-
-### Candidate selection
-
-- Support candidates must be in the lower quarter of the hourly range.
-- Resistance candidates must be in the upper quarter.
-- Retest count is ranked first.
-- Directional touch count breaks ties.
-
-The result has this structure:
-
-```python
-{
-	"support": {
-		"center": 4320,
-		"support_touches": 3,
-		"support_retests": 2,
-	},
-	"resistance": {
-		"center": 4430,
-		"resistance_touches": 3,
-		"resistance_retests": 2,
-	},
-}
-```
-
-If no qualifying zone exists, the value is `None`.
-
-## `plot_candles()`
-
-```python
-plot_candles(df, title)
-```
-
-Displays candles and draws the detected channel.
-
-- Local plotting uses the requested CSV timeframe.
-- Direct historical plotting uses the requested MT5 timeframe.
-- Channel analysis uses H1 candles.
-- Support and resistance lines are both red.
-- The legend shows touch counts for the selected support and resistance levels.
-- No PNG file is saved.
-
-## `parse_args()`
-
-`price_action_logic.py` defines:
-
-```text
---symbol       default: GOLD
---timeframe    default: m5
---start-date   default: 2026-07-27
---end-date     default: 2026-07-31
-```
-
-The values are passed to `load_data()` by `main()`.
-
-`price_action_historical.py` defines the same date arguments, but uses `load_mt5_data()` instead.
-
-## `main()`
-
-Runs the workflow:
-
-1. Read command-line arguments.
-2. Load local CSV data or direct MT5 data.
-3. Draw the candlestick chart.
-4. Calculate the channel.
-5. Display the chart.
-
-## Current Limitations
-
-- The current detector is a support/resistance zone finder, not a full trade engine.
-- A sloping channel needs enough clear M5 body swing points during Monday-Wednesday; otherwise the detector can only return a horizontal zone or no channel.
-- Fibonacci levels are not implemented yet.
-- Entry, TP, and SL rules are not implemented yet.
-- Historical trade simulation is not implemented yet.
-- The levels are based on candle prices, not order-book data.
-- A short date range may not contain enough hourly candles for reliable retests.
-
-## Next Development Steps
-
-1. Add Fibonacci levels at `0`, `0.618`, `0.88`, `1`, and `-0.272`.
-3. Define entry, TP, and SL rules.
-4. Simulate historical trades candle by candle.
-5. Add win rate, net result, drawdown, and average R reporting.
+- This is a historical research tool, not a live execution system.
+- There is at most one simulated trade per weekly window.
+- Detection reevaluates the history at each candle, so long date ranges and small timeframes can be slow.
+- Unresolved trades are forcibly closed at the last candle in the weekly data window; this is a backtest cutoff rule, not evidence that a live broker would close at that price.
+- The reward/risk setting is fixed at 2.5 in the current simulator.
+- A same-candle stop/target ambiguity is resolved as a loss.
+- Trading costs and account-level position sizing are not included.
+- Historical MT5 candles and channel detection can vary by broker, symbol, timeframe, and available history.
+- The strategy needs further testing on separate, out-of-sample periods before its results can be considered reliable.

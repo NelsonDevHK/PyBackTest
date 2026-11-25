@@ -15,7 +15,7 @@ Trade graphs are optional. **No graph files are created by default.** Choose eit
 - `--plot-trades`: create separate PDFs for wins, losses, breakevens, and week-end exits.
 - `--no-plots`: explicitly run without trade graphs.
 
-The PDFs use H1 candles for easier viewing, even when the backtest uses M5 candles. Each trade chart shows the channel setup through formation and the trade through exit. The exit candle is highlighted, and each chart marks entry, exit, channel, target, stop, and price-unit profit or loss. The winning PDF is based on realized P/L, so a profitable week-end close remains a win there and also appears in the separate week-end PDF. The target-hit count is reported separately so target exits can be distinguished from profitable time exits.
+The PDFs use H1 candles and a consistent Monday 00:00 to Saturday 00:00 UTC axis, showing the entire Monday-Friday week even if a trade exits early. A partial requested week or missing history leaves the unavailable part blank. For H4 and D1 backtests, H1 history is fetched separately; the exit highlight covers the larger backtest candle because its exact intrabar exit time is unknown. Each chart marks entry, exit, channel, target, stop, and price-unit profit or loss. The winning PDF is based on realized P/L, so a profitable week-end close remains a win there and also appears in the separate week-end PDF.
 
 ## Getting ready
 
@@ -92,7 +92,7 @@ From the `functions` directory, using the project virtual environment:
 ..\.venv\Scripts\python.exe -m unittest discover -s ..\tests -p "test_channel_causality.py" -v
 ```
 
-The tests check that later prices do not change horizontal or sloping channel entries, the entry candle cannot trigger an earlier exit, invalid targets are skipped, and incomplete cutoff candles are excluded. They use synthetic data and do not connect to MT5.
+The tests check that later prices do not change channel selection, entry occurs when the channel forms, charts show the full week, and entry-candle exits and invalid targets are handled. They use synthetic data and do not connect to MT5.
 
 ### Timeframes
 
@@ -109,7 +109,7 @@ The weekly backtest accepts MT5 intervals `m1`, `m5`, `m15`, `m30`, `h1`, `h4`, 
 | `path_utils.py` | Locates the project folder, loads the project-root `.env` file, and identifies the `5MinutesData` folder. |
 | `requirements.txt` | Lists the Python packages used by the project. |
 
-`OneHour_df()` in `price_action_logic.py` is an auxiliary resampling helper. The active weekly backtest calls the channel detector on successive candle prefixes in the selected timeframe; the trade PDFs are separately aggregated to H1 for display. The separate chart-inspection tool shows a retrospective channel for its complete requested range, not a historical entry.
+`OneHour_df()` in `price_action_logic.py` is an auxiliary resampling helper. The active weekly backtest checks the channel on successive candle prefixes in the selected timeframe. Trade PDFs use H1 candles for display. The separate chart-inspection tool shows a retrospective channel for its complete requested range, not a historical entry.
 
 ## Strategy logic walkthrough
 
@@ -121,14 +121,14 @@ This is the current experimental rule set, described in trading terms rather tha
 4. **Enter when the channel forms.** The trade enters at the close of the first candle where the complete channel is detectable. No later candle changes the selected channel. Timestamps identify candle opens, although entry uses the candle close.
 5. **Set a target across the channel and a stop behind the entry.** A long targets the upper channel boundary and a short targets the lower boundary at entry. The stop distance is based on the entry-to-target distance using the current fixed 2.5 reward/risk setting. If the target is not beyond the entry in the trade direction, the week is skipped.
 6. **Walk forward through the rest of the week.** After entry, the trade remains active until target or stop is reached, or until the last available weekly candle. A target hit is counted as a target hit; a stop hit is a loss. The overall win/loss label follows realized P/L. If one candle reaches both, it conservatively assumes the stop was hit first. If neither is hit by the end of the weekly window, the trade is closed at the last available candle's close (normally Friday's close). Its realized P/L is included in the summary and result-based graph, and it also appears in the separate week-end PDF.
-7. **Summarize closed results.** The command prints weekly counts plus win rate, gross and net results, profit factor, expectancy, average win/loss, average R, and maximum drawdown. It also prints target-hit count and week-end-close count. If graphs were requested, it creates separate charts for target hits, losses, breakevens, and week-end exits.
+7. **Summarize closed results.** The command prints weekly counts plus win rate, gross and net results, profit factor, expectancy, average win/loss, average R, and maximum drawdown. It also prints target-hit count and week-end-close count. If graphs were requested, it creates separate charts for wins, losses, breakevens, and week-end exits.
 
 ## Understanding the report
 
 - **Weeks checked:** weekly date windows considered.
 - **Channel catches:** weeks where a confirmed channel was found and a trade simulation was started.
-- **Week skips:** weeks with missing data or without a confirmed channel.
-- **Wins / losses:** the summary still reports realized profit signs, including positive or negative time exits. The winning PDF is stricter and contains only actual target hits; inspect the week-end PDF for trades closed by time instead.
+- **Week skips:** weeks with missing data, without a confirmed channel, or with a channel that cannot be simulated.
+- **Wins / losses:** the summary and outcome PDFs use realized profit signs, including positive or negative time exits. Inspect the week-end PDF for trades closed by time.
 - **Breakeven trades:** trades closed at exactly their entry price, with zero price-unit profit or loss.
 - **Open at week end:** should normally be zero because unresolved trades are closed at the last available candle close. It remains in the report as a guard for cases where a trade cannot be completed.
 - **Closed trades / win rate:** includes wins, losses, and breakevens; breakevens count as closed trades but not as wins for the win-rate numerator.
@@ -144,7 +144,7 @@ All P/L and drawdown figures are in **price units**. Position sizing, contract v
 
 - This is a historical research tool, not a live execution system.
 - There is at most one simulated trade per weekly window.
-- Detection reevaluates the history at each candle, so long date ranges and small timeframes can be slow.
+- Channel detection reevaluates the history at each candle, so long date ranges and small timeframes can be slow.
 - Unresolved trades are forcibly closed at the last candle in the weekly data window; this is a backtest cutoff rule, not evidence that a live broker would close at that price.
 - The reward/risk setting is fixed at 2.5 in the current simulator.
 - A same-candle stop/target ambiguity is resolved as a loss.

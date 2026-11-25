@@ -33,14 +33,23 @@ def find_first_channel(df: pd.DataFrame) -> dict:
             continue
 
         channel["formation_time"] = df.iloc[end - 1]["datetime"]
-        remaining = len(df) - end
-        slope = channel.get("slope", 0.0)
-        steps = np.arange(1, remaining + 1)
-        channel["upper"] = np.concatenate((channel["upper"], channel["upper"][-1] + slope * steps))
-        channel["lower"] = np.concatenate((channel["lower"], channel["lower"][-1] + slope * steps))
-        channel["x"] = df["datetime"]
-        return channel
+        return project_channel(channel, df)
     return _no_channel()
+
+
+def project_channel(channel: dict, df: pd.DataFrame) -> dict:
+    """Extend a channel calculated on the leading candles without using later prices."""
+    setup_length = len(channel["x"])
+    if setup_length > len(df) or not np.array_equal(
+        pd.to_datetime(channel["x"]).to_numpy(), pd.to_datetime(df["datetime"].iloc[:setup_length]).to_numpy()
+    ):
+        raise ValueError("Channel candles must match the beginning of the projected data.")
+    slope = channel.get("slope", 0.0)
+    steps = np.arange(1, len(df) - setup_length + 1)
+    channel["upper"] = np.concatenate((channel["upper"], channel["upper"][-1] + slope * steps))
+    channel["lower"] = np.concatenate((channel["lower"], channel["lower"][-1] + slope * steps))
+    channel["x"] = df["datetime"]
+    return channel
 
 
 def _find_slope_channel(setup_df: pd.DataFrame, draw_df: pd.DataFrame):

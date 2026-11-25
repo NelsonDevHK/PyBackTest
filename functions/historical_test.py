@@ -107,10 +107,13 @@ def run_backtest(
 			if trade["exit_reason"] == "week_end_close":
 				report["week_end_closes"] += 1
 			if collect_winner_charts and trade["result"] in {"win", "loss", "breakeven"}:
+				chart_df = df
+				if BAR_DURATIONS[timeframe_key] > timedelta(hours=1):
+					chart_df = load_mt5_data(symbol, "h1", week_start, week_end)
 				trade_chart = {
 						"start": week_start,
 						"end": week_end,
-						"df": df,
+						"df": chart_df,
 						"channel": channel,
 						"trade": trade,
 					}
@@ -184,7 +187,9 @@ def _hourly_chart_data(df: pd.DataFrame, channel: dict) -> pd.DataFrame:
 		}
 	)
 	hourly_channel = channel_frame.groupby("datetime", as_index=False).first()
-	return hourly.merge(hourly_channel, on="datetime", how="left")
+	hourly = hourly.merge(hourly_channel, on="datetime", how="left")
+	hourly[["upper", "lower"]] = hourly[["upper", "lower"]].ffill()
+	return hourly
 
 
 def _hourly_bar_index(hourly: pd.DataFrame, event_time) -> int:
@@ -201,23 +206,26 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 	trade = trade_chart["trade"]
 	result = trade["result"]
 	hourly = _hourly_chart_data(df, channel)
-	entry_index = _hourly_bar_index(hourly, trade["entry_time"])
-	exit_index = _hourly_bar_index(hourly, trade["exit_time"])
-	first_index = 0
-	last_index = min(len(hourly) - 1, max(entry_index, exit_index) + 12)
-	window = hourly.iloc[first_index:last_index + 1]
+	bar_duration = pd.Timedelta(BAR_DURATIONS[timeframe.lower()])
+	entry_time = pd.Timestamp(trade["entry_time"]) + bar_duration - pd.Timedelta(nanoseconds=1)
+	exit_time = pd.Timestamp(trade["exit_time"])
+	if trade["exit_reason"] == "week_end_close":
+		exit_time += bar_duration - pd.Timedelta(nanoseconds=1)
+	entry_index = _hourly_bar_index(hourly, entry_time)
+	exit_index = _hourly_bar_index(hourly, exit_time)
+	window = hourly
 	x_positions = mdates.date2num(window["datetime"])
 	bar_width = 1 / 24 * 0.65
 	entry_x = mdates.date2num(hourly.loc[entry_index, "datetime"])
 	exit_x = mdates.date2num(hourly.loc[exit_index, "datetime"])
 	exit_candle = hourly.loc[exit_index]
 	exit_price = float(trade["exit"])
-	if not float(exit_candle["low"]) <= exit_price <= float(exit_candle["high"]):
+	if bar_duration <= pd.Timedelta(hours=1) and not float(exit_candle["low"]) <= exit_price <= float(exit_candle["high"]):
 		raise ValueError(
 			f"{result.title()} trade {trade_number} exit price {exit_price:.5f} is outside its H1 candle "
 			f"range [{exit_candle['low']:.5f}, {exit_candle['high']:.5f}]"
 		)
-	if trade["exit_reason"] == "target":
+	if trade["exit_reason"] == "target" and bar_duration <= pd.Timedelta(hours=1):
 		target = float(trade["target"])
 		target_hit_in_h1 = (
 			float(exit_candle["high"]) >= target
@@ -227,18 +235,20 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 		if not target_hit_in_h1:
 			raise ValueError(f"Target-win trade {trade_number} did not reach its target in the displayed H1 candle")
 
+	exit_span_start = mdates.date2num(pd.Timestamp(trade["exit_time"]))
+	exit_span_end = exit_span_start + bar_duration / pd.Timedelta(days=1)
 	ax.axvspan(
-		exit_x - bar_width / 2,
-		exit_x + bar_width / 2,
+		exit_span_start if bar_duration > pd.Timedelta(hours=1) else exit_x - bar_width / 2,
+		exit_span_end if bar_duration > pd.Timedelta(hours=1) else exit_x + bar_width / 2,
 		color="#ff9f1c",
 		alpha=0.18,
-		label="Exit candle (H1)",
+		label=f"Exit candle ({timeframe.upper()})" if bar_duration > pd.Timedelta(hours=1) else "Exit candle (H1)",
 		zorder=0,
 	)
 	week_monday = pd.Timestamp(trade_chart["start"])
 	week_monday -= pd.Timedelta(days=week_monday.day_of_week)
 	setup_start = mdates.date2num(week_monday)
-	setup_end = mdates.date2num(trade["entry_time"])
+	setup_end = mdates.date2num(pd.Timestamp(trade["entry_time"]) + bar_duration)
 	ax.axvspan(
 		setup_start,
 		setup_end,
@@ -274,19 +284,25 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 	entry_price = float(trade["entry"])
 	profit = float(trade["profit"])
 	actual_exit_time = pd.Timestamp(trade["exit_time"]).strftime("%Y-%m-%d %H:%M UTC")
+	exit_time_label = (
+		f"{timeframe.upper()} bar starting {actual_exit_time}"
+		if bar_duration > pd.Timedelta(hours=1)
+		else actual_exit_time
+	)
 	result_color = {"win": "#16834a", "loss": "#cf3d4f", "breakeven": "#8a6d3b"}[result]
 
-	ax.add_patch(
-		Rectangle(
-			(exit_x - bar_width / 2, float(exit_candle["low"])),
-			bar_width,
-			max(float(exit_candle["high"] - exit_candle["low"]), 1e-8),
-			fill=False,
-			edgecolor="#ef7d00",
-			linewidth=2,
-			zorder=5,
+	if bar_duration <= pd.Timedelta(hours=1):
+		ax.add_patch(
+			Rectangle(
+				(exit_x - bar_width / 2, float(exit_candle["low"])),
+				bar_width,
+				max(float(exit_candle["high"] - exit_candle["low"]), 1e-8),
+				fill=False,
+				edgecolor="#ef7d00",
+				linewidth=2,
+				zorder=5,
+			)
 		)
-	)
 	ax.axhline(float(trade["target"]), color="#16834a", linestyle="--", linewidth=0.9, alpha=0.8, label="Target")
 	ax.axhline(float(trade["stop"]), color="#cf3d4f", linestyle=":", linewidth=0.9, alpha=0.8, label="Stop")
 	ax.scatter(entry_x, entry_price, marker="^", color="#00a65a", edgecolor="white", s=85, zorder=6, label="Entry")
@@ -300,7 +316,7 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 		fontsize=8,
 	)
 	ax.annotate(
-		f"Exit {exit_price:.2f}\n{actual_exit_time}",
+		f"Exit {exit_price:.2f}\n{exit_time_label}",
 		(exit_x, exit_price),
 		xytext=(10, -32),
 		textcoords="offset points",
@@ -325,7 +341,7 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 		f"{week_label} | {trade['direction'].upper()} {result.upper()}",
 		fontsize=10,
 	)
-	ax.xaxis.set_major_locator(mdates.HourLocator(interval=6))
+	ax.xaxis.set_major_locator(mdates.HourLocator(interval=12))
 	ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d %H:%M"))
 	ax.tick_params(axis="x", labelrotation=25, labelsize=7)
 	ax.tick_params(axis="y", labelsize=8)
@@ -333,8 +349,8 @@ def _plot_trade(ax, trade_chart: dict, symbol: str, timeframe: str, trade_number
 	ax.legend(loc="best", fontsize=7, framealpha=0.9, ncol=2)
 	ax.set_ylabel("Price")
 	ax.set_xlim(
-		mdates.date2num(window["datetime"].iloc[0]) - bar_width / 2,
-		mdates.date2num(window["datetime"].iloc[-1]) + bar_width / 2,
+		mdates.date2num(week_monday) - bar_width / 2,
+		mdates.date2num(week_monday + pd.Timedelta(days=5)),
 	)
 
 

@@ -1,5 +1,9 @@
 import argparse
+import sys
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "functions"))
 
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt

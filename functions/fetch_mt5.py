@@ -42,6 +42,27 @@ def parse_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"Invalid date '{value}'. Use YYYY-MM-DD.") from exc
 
 
+def load_mt5_data(symbol: str, timeframe: str, start_date: date, end_date: date) -> pd.DataFrame:
+    timeframe_key = timeframe.lower()
+    if timeframe_key not in TIMEFRAME_MAP:
+        raise ValueError(f"Unsupported timeframe: {timeframe}. Use one of {sorted(TIMEFRAME_MAP)}")
+
+    symbol_name = normalize_symbol(symbol)
+    if not mt5.symbol_select(symbol_name, True):
+        raise RuntimeError(f"MT5 could not select symbol '{symbol_name}': {mt5.last_error()}")
+
+    start_dt = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
+    end_dt = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    rates = mt5.copy_rates_range(symbol_name, TIMEFRAME_MAP[timeframe_key], start_dt, end_dt)
+    if rates is None or len(rates) == 0:
+        raise RuntimeError(f"No MT5 data returned for {symbol_name} from {start_date} to {end_date}")
+
+    df = pd.DataFrame(rates)
+    df["datetime"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_localize(None)
+    df = df[(df["datetime"] >= start_dt.replace(tzinfo=None)) & (df["datetime"] < end_dt.replace(tzinfo=None))]
+    return df.sort_values("datetime").reset_index(drop=True)
+
+
 def connect_to_mt5() -> None:
     login_value = os.getenv("MT5_LOGIN")
     password = os.getenv("MT5_PASSWORD")
